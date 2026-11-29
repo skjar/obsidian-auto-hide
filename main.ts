@@ -15,6 +15,10 @@ interface AutoHideSettings {
 	rightPinActive: boolean;
 }
 
+// A press-release pair that travels further than this is treated as a text-selection drag,
+// not as a click. Small enough to keep real clicks working, large enough to survive jitter.
+const DRAG_MOVE_THRESHOLD_PX = 5;
+
 const DEFAULT_SETTINGS: AutoHideSettings = {
 	expandSidebar_onClickRibbon: false,
 	expandSidebar_onClickNoteTitle: false,
@@ -83,6 +87,8 @@ export default class AutoHidePlugin extends Plugin {
 	}
 
 	registerEvents() {
+		const handleEdgeClick = this.createEdgeClickHandler();
+
 		// Use workspace.containerEl instead of rootSplitEl to avoid removing EventListener when switching workspace
 		this.registerDomEvent(this.app.workspace.containerEl, 'click', (evt: any) => {
 			// focus to rootSplitEl
@@ -115,7 +121,7 @@ export default class AutoHidePlugin extends Plugin {
 			// Must be handled before the collapse logic below: otherwise a click inside the edge zone first
 			// collapses the sidebar and then re-expands it, causing a collapse-then-expand flicker.
 			// When the sidebar is already expanded this returns false and the collapse logic still runs.
-			if (this.handleEdgeClick(evt)) {
+			if (handleEdgeClick(evt)) {
 				return;
 			}
 
@@ -174,48 +180,75 @@ export default class AutoHidePlugin extends Plugin {
 	}
 
 	/**
-	 * Expands the sidebar whose edge zone the click landed in, but only while it is collapsed.
-	 * Returns true when the click was consumed (i.e. the sidebar was just expanded), so the caller
-	 * skips its collapse logic. When the sidebar is already open the click is left untouched
-	 * (returns false) and the caller's regular collapse logic closes it.
+	 * Builds the "a click landed in an edge zone, expand that sidebar" decision that the click
+	 * handler runs before its collapse logic.
+	 *
+	 * A "click" also fires when a text-selection drag is released, and the click event itself carries
+	 * no hint of whether it was a drag — the press point is the only honest signal. That point is
+	 * therefore owned by this closure instead of the plugin instance: the press listener below writes
+	 * it, each call of the returned decision reads and consumes it.
 	 */
-	handleEdgeClick(evt: MouseEvent): boolean {
-		const settings = this.settings;
-		if (!settings.expandSidebar_onClickLeftEdge && !settings.expandSidebar_onClickRightEdge) {
-			return false;
-		}
-		if (!(evt.target instanceof HTMLElement) || !this.rootSplitEl.contains(evt.target)) {
-			return false;
-		}
-		// The view header has its own click handling (e.g. expanding via the note title).
-		if (evt.target.closest(".view-header") !== null) {
-			return false;
-		}
-		// Selecting text and releasing the mouse over the blank area also fires a
-		// click; a non-collapsed selection means the gesture was a drag, not a click.
-		if (document.getSelection()?.isCollapsed === false) {
-			return false;
-		}
+	createEdgeClickHandler(): (evt: MouseEvent) => boolean {
+		let pressPoint: { x: number; y: number } | null = null;
 
-		const rootRect = this.rootSplitEl.getBoundingClientRect();
-		const distanceFromLeftEdge = evt.clientX - rootRect.left;
-		const distanceFromRightEdge = rootRect.right - evt.clientX;
+		// Capture phase: fires even if the editor stops propagation of the press.
+		this.registerDomEvent(this.app.workspace.containerEl, 'mousedown', (evt: MouseEvent) => {
+			pressPoint = evt.button === 0 ? { x: evt.clientX, y: evt.clientY } : null;
+		}, true);
 
-		if (settings.expandSidebar_onClickLeftEdge
-			&& distanceFromLeftEdge >= 0 && distanceFromLeftEdge <= settings.leftEdgeClickDistance) {
-			// Already expanded: fall through to the caller's collapse logic.
-			if (!this.leftSplit.collapsed) return false;
-			this.leftSplit.expand();
-			return true;
-		}
-		if (settings.expandSidebar_onClickRightEdge
-			&& distanceFromRightEdge >= 0 && distanceFromRightEdge <= settings.rightEdgeClickDistance) {
-			// Already expanded: fall through to the caller's collapse logic.
-			if (!this.rightSplit.collapsed) return false;
-			this.rightSplit.expand();
-			return true;
-		}
-		return false;
+		/**
+		 * Expands the sidebar whose edge zone the click landed in, but only while it is collapsed and
+		 * only when the click really was a click: releasing a text-selection drag near the edge must
+		 * not open a sidebar. Returns true when the click was consumed (the sidebar was just expanded)
+		 * so the caller skips its collapse logic; otherwise the caller's collapse logic runs unchanged.
+		 */
+		return (evt: MouseEvent): boolean => {
+			const press = pressPoint;
+			pressPoint = null;
+
+			const settings = this.settings;
+			if (!settings.expandSidebar_onClickLeftEdge && !settings.expandSidebar_onClickRightEdge) {
+				return false;
+			}
+			if (!(evt.target instanceof HTMLElement) || !this.rootSplitEl.contains(evt.target)) {
+				return false;
+			}
+			// The view header has its own click handling (e.g. expanding via the note title).
+			if (evt.target.closest(".view-header") !== null) {
+				return false;
+			}
+			// Judged by the travel of this very gesture, not by the current selection state: a
+			// selection that is still highlighted from earlier must not block later edge clicks.
+			// evt.detail === 0 is a keyboard-activated click, which has no press to compare with.
+			if (press !== null && evt.detail > 0
+				&& Math.hypot(evt.clientX - press.x, evt.clientY - press.y) > DRAG_MOVE_THRESHOLD_PX) {
+				return false;
+			}
+			// shift-click extends a selection instead of clicking.
+			if (evt.shiftKey) {
+				return false;
+			}
+
+			const rootRect = this.rootSplitEl.getBoundingClientRect();
+			const distanceFromLeftEdge = evt.clientX - rootRect.left;
+			const distanceFromRightEdge = rootRect.right - evt.clientX;
+
+			if (settings.expandSidebar_onClickLeftEdge
+				&& distanceFromLeftEdge >= 0 && distanceFromLeftEdge <= settings.leftEdgeClickDistance) {
+				// Already expanded: fall through to the caller's collapse logic.
+				if (!this.leftSplit.collapsed) return false;
+				this.leftSplit.expand();
+				return true;
+			}
+			if (settings.expandSidebar_onClickRightEdge
+				&& distanceFromRightEdge >= 0 && distanceFromRightEdge <= settings.rightEdgeClickDistance) {
+				// Already expanded: fall through to the caller's collapse logic.
+				if (!this.rightSplit.collapsed) return false;
+				this.rightSplit.expand();
+				return true;
+			}
+			return false;
+		};
 	}
 
 	// Feature: pane locking
