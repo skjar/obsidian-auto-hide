@@ -13,6 +13,7 @@ This plugin enables you to collapse (and expand) the sidebar easier.
 - If you turn on the options, you can expand the sidebar in the following ways
     - Click on the blank area of the left ribbon.
     - Click on the note title.
+    - Hover over the left or right sidebar toggle icon (delay is configurable in milliseconds).
     - Click near the left edge of the editor area (distance is configurable in pixels).
     - Click near the right edge of the editor area (distance is configurable in pixels).
 

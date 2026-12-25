@@ -1,10 +1,12 @@
-import { App, Plugin, PluginSettingTab, Setting, WorkspaceSidedock, ButtonComponent, addIcon, setIcon } from 'obsidian';
+import { App, Plugin, PluginSettingTab, Setting, WorkspaceSidedock, ButtonComponent, addIcon } from 'obsidian';
 
 type SidebarSplit = WorkspaceSidedock & { containerEl?: HTMLElement };
 
 interface AutoHideSettings {
 	expandSidebar_onClickRibbon: boolean;
 	expandSidebar_onClickNoteTitle: boolean;
+	expandSidebar_onHoverSidebarIcon: boolean;
+	hoverSidebarIconDelay: number;
 	expandSidebar_onClickLeftEdge: boolean;
 	leftEdgeClickDistance: number;
 	expandSidebar_onClickRightEdge: boolean;
@@ -22,6 +24,8 @@ const DRAG_MOVE_THRESHOLD_PX = 5;
 const DEFAULT_SETTINGS: AutoHideSettings = {
 	expandSidebar_onClickRibbon: false,
 	expandSidebar_onClickNoteTitle: false,
+	expandSidebar_onHoverSidebarIcon: false,
+	hoverSidebarIconDelay: 150,
 	expandSidebar_onClickLeftEdge: false,
 	leftEdgeClickDistance: 50,
 	expandSidebar_onClickRightEdge: false,
@@ -32,6 +36,87 @@ const DEFAULT_SETTINGS: AutoHideSettings = {
 	rightPinActive: false
 }
 
+type UiLanguage = 'en' | 'zh';
+
+const EN_STRINGS = {
+	settingsHeading: 'Settings for Auto Hide plugin.',
+	expandOnRibbonName: 'Expand the sidebar with a ribbon',
+	expandOnRibbonDesc: 'Click on the blank area of ribbon to expand the sidebar.',
+	expandOnNoteTitleName: 'Expand the sidebar with a note title',
+	expandOnNoteTitleDesc: 'Click on the note title to expand the left sidebar.',
+	expandOnHoverToggleName: 'Expand the sidebar by hovering the toggle icon',
+	expandOnHoverToggleDesc: 'Hover over the left or right sidebar toggle icon to expand that sidebar.',
+	hoverToggleDelayName: 'Sidebar icon hover delay (ms)',
+	hoverToggleDelayDesc: 'How long the pointer has to rest on the sidebar toggle icon before the sidebar expands, in milliseconds. 0 expands as soon as the pointer touches it.',
+	expandOnLeftEdgeName: 'Expand the left sidebar with a click near the left edge',
+	expandOnLeftEdgeDesc: 'Click in the note area close to the left edge to expand the left sidebar.',
+	leftEdgeDistanceName: 'Left-edge click distance (px)',
+	leftEdgeDistanceDesc: 'Maximum distance from the left edge of the editor area, in pixels.',
+	expandOnRightEdgeName: 'Expand the right sidebar with a click near the right edge',
+	expandOnRightEdgeDesc: 'Click in the note area close to the right edge to expand the right sidebar.',
+	rightEdgeDistanceName: 'Right-edge click distance (px)',
+	rightEdgeDistanceDesc: 'Maximum distance from the right edge of the editor area, in pixels.',
+	experimentalHeading: 'EXPERIMENTAL!',
+	lockSidebarName: 'Lock sidebar collapse',
+	lockSidebarDesc: 'Add a pin that can temporarily lock the sidebar collapse.',
+	lockDoubleClickName: 'Lock sidebar with a double-click',
+	lockDoubleClickDesc: 'Double-click inside a sidebar to temporarily lock the sidebar collapse. Double-click again to unlock it.',
+};
+
+type StringKey = keyof typeof EN_STRINGS;
+
+const ZH_STRINGS: Record<StringKey, string> = {
+	settingsHeading: 'Auto Hide 插件设置',
+	expandOnRibbonName: '点击 ribbon 空白区域展开侧边栏',
+	expandOnRibbonDesc: '点击 ribbon 的空白区域来展开侧边栏。',
+	expandOnNoteTitleName: '点击笔记标题展开侧边栏',
+	expandOnNoteTitleDesc: '点击笔记标题来展开左侧边栏。',
+	expandOnHoverToggleName: '悬停侧边栏开关图标展开侧边栏',
+	expandOnHoverToggleDesc: '鼠标停在左侧或右侧边栏的开关图标上，即展开该侧边栏。',
+	hoverToggleDelayName: '侧边栏图标悬停延迟（毫秒）',
+	hoverToggleDelayDesc: '鼠标需要在侧边栏开关图标上停留多久才展开，单位毫秒。0 表示一碰到就展开。',
+	expandOnLeftEdgeName: '点击左侧边缘附近展开左侧边栏',
+	expandOnLeftEdgeDesc: '在笔记区域靠近左边缘处点击，展开左侧边栏。',
+	leftEdgeDistanceName: '左侧边缘点击距离（像素）',
+	leftEdgeDistanceDesc: '距编辑区左边缘的最大距离，单位像素。',
+	expandOnRightEdgeName: '点击右侧边缘附近展开右侧边栏',
+	expandOnRightEdgeDesc: '在笔记区域靠近右边缘处点击，展开右侧边栏。',
+	rightEdgeDistanceName: '右侧边缘点击距离（像素）',
+	rightEdgeDistanceDesc: '距编辑区右边缘的最大距离，单位像素。',
+	experimentalHeading: '实验性功能！',
+	lockSidebarName: '锁定侧边栏收起',
+	lockSidebarDesc: '添加一个图钉，可临时锁定侧边栏的收起状态。',
+	lockDoubleClickName: '双击锁定侧边栏',
+	lockDoubleClickDesc: '在侧边栏内双击可临时锁定其收起状态，再次双击解锁。',
+};
+
+const STRINGS: Record<UiLanguage, Record<StringKey, string>> = {
+	en: EN_STRINGS,
+	zh: ZH_STRINGS,
+};
+
+// Follow Obsidian's own interface language: Chinese if it starts with "zh".
+function detectLanguage(): UiLanguage {
+	try {
+		const stored = window.localStorage.getItem('language');
+		if (stored) return /^zh/i.test(stored) ? 'zh' : 'en';
+	} catch (e) {
+		/* no localStorage */
+	}
+	try {
+		const moment = (window as unknown as { moment?: { locale?: () => string } }).moment;
+		if (moment && typeof moment.locale === 'function' && /^zh/i.test(moment.locale())) return 'zh';
+	} catch (e) {
+		/* no moment */
+	}
+	try {
+		if (/^zh/i.test(navigator.language || '')) return 'zh';
+	} catch (e) {
+		/* no navigator */
+	}
+	return 'en';
+}
+
 export default class AutoHidePlugin extends Plugin {
 	settings: AutoHideSettings;
 	leftSplit: WorkspaceSidedock;
@@ -39,6 +124,10 @@ export default class AutoHidePlugin extends Plugin {
 	rootSplitEl: HTMLElement;
 	leftRibbonEl: HTMLElement;
 	rightRibbonEl: HTMLElement;
+	leftPinButton: ButtonComponent | null = null;
+	rightPinButton: ButtonComponent | null = null;
+	hoverToggleTimer: number | null = null;
+	hoverToggle: HTMLElement | null = null;
 
 	async onload() {
 		await this.loadSettings();
@@ -67,6 +156,7 @@ export default class AutoHidePlugin extends Plugin {
 	}
 
 	onunload() {
+		this.cancelToggleHover();
 		this.removePins();
 	}
 
@@ -171,12 +261,86 @@ export default class AutoHidePlugin extends Plugin {
 
 			const key = sidebar === this.leftSplit ? 'leftPinActive' : 'rightPinActive';
 			this.settings[key] = !this.settings[key];
-			const button = sidebar.containerEl?.querySelector<HTMLElement>('.auto-hide-button');
-			if (button) {
-				setIcon(button, this.settings[key] ? 'oah-filled-pin' : 'oah-pin');
-			}
+			this.updatePinIcons();
 			await this.saveSettings();
 		});
+
+		this.registerSidebarToggleHover();
+	}
+
+	// Hovering the left or right sidebar toggle icon expands that sidebar after the
+	// configured delay, like the other expand ways. It is a real expansion: it stays
+	// when the pointer leaves, until a click in the note area collapses it again.
+	registerSidebarToggleHover() {
+		const containerEl = this.app.workspace.containerEl;
+		const toggleOf = (target: EventTarget | null): HTMLElement | null => {
+			if (!(target instanceof Element)) return null;
+			return target.closest<HTMLElement>('.sidebar-toggle-button:not(.view-action)');
+		};
+
+		this.registerDomEvent(containerEl, 'mouseover', (evt: MouseEvent) => {
+			const toggle = toggleOf(evt.target);
+			if (!toggle) {
+				this.cancelToggleHover();
+				return;
+			}
+			if (this.hoverToggle === toggle) {
+				return; // moved inside the same icon
+			}
+			if (evt.relatedTarget instanceof Node && toggle.contains(evt.relatedTarget)) {
+				return;
+			}
+			this.cancelToggleHover();
+			if (!this.settings.expandSidebar_onHoverSidebarIcon || evt.buttons !== 0) {
+				return;
+			}
+			const split = this.toggleSplit(toggle);
+			if (!split || !split.collapsed) {
+				return; // not a sidebar toggle, or that sidebar is already expanded
+			}
+			this.hoverToggle = toggle;
+			this.hoverToggleTimer = window.setTimeout(() => {
+				this.hoverToggleTimer = null;
+				const hovered = this.hoverToggle;
+				this.hoverToggle = null;
+				if (!hovered || !this.settings.expandSidebar_onHoverSidebarIcon) {
+					return;
+				}
+				const sideSplit = this.toggleSplit(hovered);
+				if (hovered.isConnected && sideSplit && sideSplit.collapsed) {
+					sideSplit.expand();
+				}
+			}, Math.max(0, Number(this.settings.hoverSidebarIconDelay) || 0));
+		}, true);
+
+		this.registerDomEvent(containerEl, 'mouseout', (evt: MouseEvent) => {
+			const toggle = toggleOf(evt.target);
+			if (!toggle) return;
+			if (evt.relatedTarget instanceof Node && toggle.contains(evt.relatedTarget)) {
+				return; // still inside the same icon
+			}
+			if (this.hoverToggle === toggle) {
+				this.cancelToggleHover();
+			}
+		}, true);
+
+		for (const type of ['mousedown', 'pointerdown'] as const) {
+			this.registerDomEvent(containerEl, type, () => this.cancelToggleHover(), true);
+		}
+	}
+
+	toggleSplit(toggle: HTMLElement): WorkspaceSidedock | null {
+		if (toggle.classList.contains('mod-left')) return this.leftSplit ?? null;
+		if (toggle.classList.contains('mod-right')) return this.rightSplit ?? null;
+		return null;
+	}
+
+	cancelToggleHover() {
+		if (this.hoverToggleTimer !== null) {
+			window.clearTimeout(this.hoverToggleTimer);
+			this.hoverToggleTimer = null;
+		}
+		this.hoverToggle = null;
 	}
 
 	/**
@@ -267,33 +431,31 @@ export default class AutoHidePlugin extends Plugin {
 		// tabHeaderContainers[0]=left, [2]=right. need more robust way to get these
 		const tabHeaderContainers = document.getElementsByClassName("workspace-tab-header-container");
 
-		const lb = new ButtonComponent(tabHeaderContainers[0] as HTMLElement)
+		this.leftPinButton = new ButtonComponent(tabHeaderContainers[0] as HTMLElement)
 			.setIcon(this.settings.leftPinActive ? "oah-filled-pin" : "oah-pin")
 			.setClass("auto-hide-button")
 			.onClick(async () => {
 				this.settings.leftPinActive = !this.settings.leftPinActive;
 				await this.saveSettings();
-
-				if (this.settings.leftPinActive) {
-					lb.setIcon("oah-filled-pin");
-				} else {
-					lb.setIcon("oah-pin");
-				}
+				this.updatePinIcons();
 			});
 
-		const rb = new ButtonComponent(tabHeaderContainers[2] as HTMLElement)
+		this.rightPinButton = new ButtonComponent(tabHeaderContainers[2] as HTMLElement)
 			.setIcon(this.settings.rightPinActive ? "oah-filled-pin" : "oah-pin")
 			.setClass("auto-hide-button")
 			.onClick(async () => {
 				this.settings.rightPinActive = !this.settings.rightPinActive;
 				await this.saveSettings();
-
-				if (this.settings.rightPinActive) {
-					rb.setIcon("oah-filled-pin");
-				} else {
-					rb.setIcon("oah-pin");
-				}
+				this.updatePinIcons();
 			});
+	}
+
+	// The buttons can sit in tab header containers outside their sidebar's own
+	// container (e.g. when a sidebar has several tab groups), so update the stored
+	// buttons instead of looking them up inside the sidebar element.
+	updatePinIcons() {
+		this.leftPinButton?.setIcon(this.settings.leftPinActive ? "oah-filled-pin" : "oah-pin");
+		this.rightPinButton?.setIcon(this.settings.rightPinActive ? "oah-filled-pin" : "oah-pin");
 	}
 
 	removePins() {
@@ -303,6 +465,8 @@ export default class AutoHidePlugin extends Plugin {
 				pins[0].remove();
 			}
 		}
+		this.leftPinButton = null;
+		this.rightPinButton = null;
 	}
 }
 
@@ -316,14 +480,15 @@ class AutoHideSettingTab extends PluginSettingTab {
 
 	display(): void {
 		const { containerEl } = this;
+		const t = STRINGS[detectLanguage()];
 
 		containerEl.empty();
 
-		containerEl.createEl('h2', { text: 'Settings for Auto Hide plugin.' });
+		containerEl.createEl('h2', { text: t.settingsHeading });
 
 		new Setting(containerEl)
-			.setName('Expand the sidebar with a ribbon')
-			.setDesc('Click on the blank area of ribbon to expand the sidebar.')
+			.setName(t.expandOnRibbonName)
+			.setDesc(t.expandOnRibbonDesc)
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.expandSidebar_onClickRibbon)
 				.onChange(async (value) => {
@@ -331,8 +496,8 @@ class AutoHideSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 		new Setting(containerEl)
-			.setName('Expand the sidebar with a note title')
-			.setDesc('Click on the note title to expand the left sidebar.')
+			.setName(t.expandOnNoteTitleName)
+			.setDesc(t.expandOnNoteTitleDesc)
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.expandSidebar_onClickNoteTitle)
 				.onChange(async (value) => {
@@ -340,8 +505,35 @@ class AutoHideSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 		new Setting(containerEl)
-			.setName('Expand the left sidebar with a click near the left edge')
-			.setDesc('Click in the note area close to the left edge to expand the left sidebar.')
+			.setName(t.expandOnHoverToggleName)
+			.setDesc(t.expandOnHoverToggleDesc)
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.expandSidebar_onHoverSidebarIcon)
+				.onChange(async (value) => {
+					this.plugin.settings.expandSidebar_onHoverSidebarIcon = value;
+					if (!value) {
+						this.plugin.cancelToggleHover();
+					}
+					await this.plugin.saveSettings();
+				}));
+		new Setting(containerEl)
+			.setName(t.hoverToggleDelayName)
+			.setDesc(t.hoverToggleDelayDesc)
+			.addText(text => {
+				text.inputEl.type = 'number';
+				text.setValue(String(this.plugin.settings.hoverSidebarIconDelay))
+					.onChange(async (value) => {
+						const delay = Number(value);
+						if (!Number.isFinite(delay) || delay < 0) {
+							return;
+						}
+						this.plugin.settings.hoverSidebarIconDelay = delay;
+						await this.plugin.saveSettings();
+					});
+			});
+		new Setting(containerEl)
+			.setName(t.expandOnLeftEdgeName)
+			.setDesc(t.expandOnLeftEdgeDesc)
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.expandSidebar_onClickLeftEdge)
 				.onChange(async (value) => {
@@ -349,8 +541,8 @@ class AutoHideSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 		new Setting(containerEl)
-			.setName('Left-edge click distance (px)')
-			.setDesc('Maximum distance from the left edge of the editor area, in pixels.')
+			.setName(t.leftEdgeDistanceName)
+			.setDesc(t.leftEdgeDistanceDesc)
 			.addText(text => {
 				text.inputEl.type = 'number';
 				text.setValue(String(this.plugin.settings.leftEdgeClickDistance))
@@ -364,8 +556,8 @@ class AutoHideSettingTab extends PluginSettingTab {
 					});
 			});
 		new Setting(containerEl)
-			.setName('Expand the right sidebar with a click near the right edge')
-			.setDesc('Click in the note area close to the right edge to expand the right sidebar.')
+			.setName(t.expandOnRightEdgeName)
+			.setDesc(t.expandOnRightEdgeDesc)
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.expandSidebar_onClickRightEdge)
 				.onChange(async (value) => {
@@ -373,8 +565,8 @@ class AutoHideSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 		new Setting(containerEl)
-			.setName('Right-edge click distance (px)')
-			.setDesc('Maximum distance from the right edge of the editor area, in pixels.')
+			.setName(t.rightEdgeDistanceName)
+			.setDesc(t.rightEdgeDistanceDesc)
 			.addText(text => {
 				text.inputEl.type = 'number';
 				text.setValue(String(this.plugin.settings.rightEdgeClickDistance))
@@ -387,10 +579,10 @@ class AutoHideSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					});
 			});
-		containerEl.createEl('h4', { text: 'EXPERIMENTAL!' });
+		containerEl.createEl('h4', { text: t.experimentalHeading });
 		new Setting(containerEl)
-			.setName('Lock sidebar collapse')
-			.setDesc('Add a pin that can temporarily lock the sidebar collapse.')
+			.setName(t.lockSidebarName)
+			.setDesc(t.lockSidebarDesc)
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.lockSidebar)
 				.onChange(async (value) => {
@@ -399,8 +591,8 @@ class AutoHideSettingTab extends PluginSettingTab {
 					this.plugin.togglePins();
 				}));
 		new Setting(containerEl)
-			.setName('Lock sidebar with a double-click')
-			.setDesc('Double-click inside a sidebar to temporarily lock the sidebar collapse. Double-click again to unlock it.')
+			.setName(t.lockDoubleClickName)
+			.setDesc(t.lockDoubleClickDesc)
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.lockSidebar_onDoubleClick)
 				.onChange(async (value) => {
