@@ -1,4 +1,4 @@
-import { App, Plugin, PluginSettingTab, Setting, WorkspaceSidedock, ButtonComponent, addIcon } from 'obsidian';
+import { App, Plugin, PluginSettingTab, Setting, WorkspaceSidedock, ButtonComponent, TFile, addIcon } from 'obsidian';
 
 type SidebarSplit = WorkspaceSidedock & { containerEl?: HTMLElement };
 
@@ -11,6 +11,7 @@ interface AutoHideSettings {
 	leftEdgeClickDistance: number;
 	expandSidebar_onClickRightEdge: boolean;
 	rightEdgeClickDistance: number;
+	ignoreEdgeClickInExcalidraw: boolean;
 	lockSidebar: boolean;
 	lockSidebar_onDoubleClick: boolean;
 	leftPinActive: boolean;
@@ -30,6 +31,7 @@ const DEFAULT_SETTINGS: AutoHideSettings = {
 	leftEdgeClickDistance: 50,
 	expandSidebar_onClickRightEdge: false,
 	rightEdgeClickDistance: 50,
+	ignoreEdgeClickInExcalidraw: false,
 	lockSidebar: false,
 	lockSidebar_onDoubleClick: false,
 	leftPinActive: false,
@@ -56,6 +58,8 @@ const EN_STRINGS = {
 	expandOnRightEdgeDesc: 'Click in the note area close to the right edge to expand the right sidebar.',
 	rightEdgeDistanceName: 'Right-edge click distance (px)',
 	rightEdgeDistanceDesc: 'Maximum distance from the right edge of the editor area, in pixels.',
+	ignoreEdgeInExcalidrawName: 'Ignore edge clicks in Excalidraw',
+	ignoreEdgeInExcalidrawDesc: 'Clicking near the left or right edge of the editor in an Excalidraw drawing does not expand the sidebar. Other ways to expand and click-to-collapse keep working.',
 	experimentalHeading: 'EXPERIMENTAL!',
 	lockSidebarName: 'Lock sidebar collapse',
 	lockSidebarDesc: 'Add a pin that can temporarily lock the sidebar collapse.',
@@ -83,6 +87,8 @@ const ZH_STRINGS: Record<StringKey, string> = {
 	expandOnRightEdgeDesc: '在笔记区域靠近右边缘处点击，展开右侧边栏。',
 	rightEdgeDistanceName: '右侧边缘点击距离（像素）',
 	rightEdgeDistanceDesc: '距编辑区右边缘的最大距离，单位像素。',
+	ignoreEdgeInExcalidrawName: '在 Excalidraw 中忽略边缘点击',
+	ignoreEdgeInExcalidrawDesc: '在 Excalidraw 绘图页面点击编辑区左右边缘时，不再展开侧边栏；其他展开方式与点击正文收起不受影响。',
 	experimentalHeading: '实验性功能！',
 	lockSidebarName: '锁定侧边栏收起',
 	lockSidebarDesc: '添加一个图钉，可临时锁定侧边栏的收起状态。',
@@ -381,6 +387,10 @@ export default class AutoHidePlugin extends Plugin {
 			if (evt.target.closest(".view-header") !== null) {
 				return false;
 			}
+			// Excalidraw drawings: edge clicks must not expand the sidebar (optional).
+			if (settings.ignoreEdgeClickInExcalidraw && this.isExcalidrawPage(evt.target)) {
+				return false;
+			}
 			// Judged by the travel of this very gesture, not by the current selection state: a
 			// selection that is still highlighted from earlier must not block later edge clicks.
 			// evt.detail === 0 is a keyboard-activated click, which has no press to compare with.
@@ -413,6 +423,48 @@ export default class AutoHidePlugin extends Plugin {
 			}
 			return false;
 		};
+	}
+
+	// Whether a click inside the editor area belongs to an Excalidraw drawing: the
+	// Excalidraw view, a .excalidraw file, or a note with the "excalidraw-plugin"
+	// frontmatter key / the "excalidraw" tag.
+	isExcalidrawPage(target: HTMLElement): boolean {
+		if (target.closest('.workspace-leaf-content[data-type="excalidraw"]') !== null) {
+			return true;
+		}
+		const file = this.fileOfClick(target);
+		if (!file) return false;
+		if (file.extension === 'excalidraw') return true;
+		const cache = this.app.metadataCache.getFileCache(file);
+		if (!cache) return false;
+		const frontmatter = cache.frontmatter as Record<string, unknown> | undefined;
+		if (frontmatter) {
+			if (frontmatter['excalidraw-plugin']) return true;
+			const rawTags = frontmatter.tags ?? frontmatter.tag;
+			const tags: unknown[] = Array.isArray(rawTags)
+				? rawTags
+				: typeof rawTags === 'string' ? rawTags.split(/[,\s]+/) : [];
+			if (tags.some(tag => this.isExcalidrawTag(String(tag)))) return true;
+		}
+		return Array.isArray(cache.tags) && cache.tags.some(tag => this.isExcalidrawTag(tag.tag));
+	}
+
+	isExcalidrawTag(tag: string): boolean {
+		return tag.replace(/^#/, '').toLowerCase() === 'excalidraw';
+	}
+
+	// The file of the leaf the click landed in (falls back to the active file).
+	fileOfClick(target: HTMLElement): TFile | null {
+		const leafContent = target.closest('.workspace-leaf-content');
+		let found: TFile | null = null;
+		if (leafContent) {
+			this.app.workspace.iterateAllLeaves((leaf) => {
+				if (found) return;
+				const view = leaf.view as unknown as { containerEl?: HTMLElement; file?: TFile };
+				if (view.containerEl === leafContent && view.file) found = view.file;
+			});
+		}
+		return found ?? this.app.workspace.getActiveFile();
 	}
 
 	// Feature: pane locking
@@ -579,6 +631,15 @@ class AutoHideSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					});
 			});
+		new Setting(containerEl)
+			.setName(t.ignoreEdgeInExcalidrawName)
+			.setDesc(t.ignoreEdgeInExcalidrawDesc)
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.ignoreEdgeClickInExcalidraw)
+				.onChange(async (value) => {
+					this.plugin.settings.ignoreEdgeClickInExcalidraw = value;
+					await this.plugin.saveSettings();
+				}));
 		containerEl.createEl('h4', { text: t.experimentalHeading });
 		new Setting(containerEl)
 			.setName(t.lockSidebarName)

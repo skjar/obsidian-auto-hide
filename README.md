@@ -16,5 +16,6 @@ This plugin enables you to collapse (and expand) the sidebar easier.
     - Hover over the left or right sidebar toggle icon (delay is configurable in milliseconds).
     - Click near the left edge of the editor area (distance is configurable in pixels).
     - Click near the right edge of the editor area (distance is configurable in pixels).
+    - On Excalidraw drawings, clicks near the editor edges can be ignored (configurable), so drawing tools near the edge do not expand the sidebar.
 
 ![demo2](https://user-images.githubusercontent.com/97661658/184786906-ba29ca56-9d06-48c1-a148-3c8e6b503d6d.gif)
